@@ -1080,12 +1080,18 @@ export function createAuthClient(options: SomewhereAuthOptions = {}) {
       }
     },
     verifyEmail: async (i) => {
+      const started = generation;
       const res = await authFetch(url('/verify-email'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: i.code }),
       });
       if (!res.ok) {
         const b = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
         throw new AuthError(b.message || b.error || `Could not verify the code (${res.status})`, res.status);
+      }
+      // The code verified this session's account: the held user says so at once, not at the next /me read.
+      if (started === generation && user && user.email_verified !== true) {
+        writeUser({ ...user, email_verified: true });
+        emit();
       }
     },
     googleSignInUrl: async (i) => {

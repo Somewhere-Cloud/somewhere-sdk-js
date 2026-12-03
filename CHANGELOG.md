@@ -6,6 +6,12 @@ This project is pre-1.0. Following the repo convention (0.3.0 → 0.4.0 was the
 last feature/breaking bump), the **minor** version is the breaking lever until
 1.0.0. So a default-semantics change bumps the minor.
 
+## Unreleased
+
+### Fixed
+
+- `verifyEmail()` marks the signed-in user as verified as soon as the code is accepted. `getState().user.email_verified` and `useAuth().user` no longer read `false` until the next session check.
+
 ## 0.14.5
 
 ### Fixed

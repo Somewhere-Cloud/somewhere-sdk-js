@@ -100,12 +100,17 @@ test('client methods ride the session through the packaged handler', async () =>
     return somewhereAuth(new Request(target, { ...init, headers }), p.sw);
   };
   try {
-    const auth = createSomewhereAuth({ baseUrl: ORIGIN });
+    const auth = createSomewhereAuth({ baseUrl: ORIGIN, mode: 'cookie' }); // the browser default
+    assert.equal((await auth.getUser()).email_verified, false);
     assert.equal(await auth.emailVerified(), false);
     await auth.requestEmailVerification();
     await assert.rejects(() => auth.verifyEmail({ code: '000000' }), (e) => e instanceof AuthError && e.status === 400);
     assert.equal(await auth.emailVerified(), false);
+    assert.equal(auth.getState().user.email_verified, false, 'a wrong code leaves the held user unverified');
+    const fromMe = p.calls.filter(([name]) => name === 'fromRequest').length;
     await auth.verifyEmail({ code: '123456' });
+    assert.equal(auth.getState().user.email_verified, true, 'an accepted code marks the held user verified at once');
+    assert.equal(p.calls.filter(([name]) => name === 'fromRequest').length, fromMe, 'without another /me read');
     assert.equal(await auth.emailVerified(), true);
   } finally {
     globalThis.fetch = originalFetch;
