@@ -6,6 +6,13 @@ This project is pre-1.0. Following the repo convention (0.3.0 → 0.4.0 was the
 last feature/breaking bump), the **minor** version is the breaking lever until
 1.0.0. So a default-semantics change bumps the minor.
 
+## 0.14.6
+
+### Fixed
+
+- `verifyEmail()` marks the signed-in user as verified as soon as the code is accepted. `getState().user.email_verified` and `useAuth().user` no longer read `false` until the next session check. It changes only the user the code was sent for, and a session check that started before the code was accepted no longer sets the flag back to `false`.
+- A session refresh refused with a bare `403` (no error code, such as from a proxy) keeps the person signed in. A `403` with an error code from the auth handler, such as a suspended account, still signs them out.
+
 ## 0.14.5
 
 ### Fixed

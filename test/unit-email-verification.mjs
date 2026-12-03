@@ -100,13 +100,80 @@ test('client methods ride the session through the packaged handler', async () =>
     return somewhereAuth(new Request(target, { ...init, headers }), p.sw);
   };
   try {
-    const auth = createSomewhereAuth({ baseUrl: ORIGIN });
+    const auth = createSomewhereAuth({ baseUrl: ORIGIN, mode: 'cookie' }); // the browser default
+    assert.equal((await auth.getUser()).email_verified, false);
     assert.equal(await auth.emailVerified(), false);
     await auth.requestEmailVerification();
     await assert.rejects(() => auth.verifyEmail({ code: '000000' }), (e) => e instanceof AuthError && e.status === 400);
     assert.equal(await auth.emailVerified(), false);
+    assert.equal(auth.getState().user.email_verified, false, 'a wrong code leaves the held user unverified');
+    const fromMe = p.calls.filter(([name]) => name === 'fromRequest').length;
     await auth.verifyEmail({ code: '123456' });
+    assert.equal(auth.getState().user.email_verified, true, 'an accepted code marks the held user verified at once');
+    assert.equal(p.calls.filter(([name]) => name === 'fromRequest').length, fromMe, 'without another /me read');
     assert.equal(await auth.emailVerified(), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+// A server the test drives: /me answers the current user, and a gate can hold an answer until the test releases it.
+function gatedServer() {
+  const A = { id: 'ua', email: 'a@x.test', email_verified: false };
+  const B = { id: 'ub', email: 'b@x.test', email_verified: false };
+  const s = { me: A, gates: {}, A, B };
+  const held = (name) => (s.gates[name] ? s.gates[name].promise : Promise.resolve());
+  s.hold = (name) => { let release; const promise = new Promise((r) => { release = r; }); s.gates[name] = { promise, release }; };
+  s.release = (name) => { const g = s.gates[name]; delete s.gates[name]; g.release(); };
+  s.fetch = async (input, init = {}) => {
+    const path = new URL(typeof input === 'string' ? input : input.url, ORIGIN).pathname.replace('/api/auth', '');
+    const json = (body) => new Response(JSON.stringify(body), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    if (path === '/me') { const answer = { ...s.me }; await held('me'); return json({ user: answer }); }
+    if (path === '/login') { await held('login'); s.me = B; return json({ user: { ...B }, cookie_session: true }); }
+    if (path === '/verify-email' && init.method === 'POST') { await held('verify'); A.email_verified = true; /* the code is A's */ return json({ verified: true }); }
+    throw new Error('unexpected ' + path);
+  };
+  return s;
+}
+
+test('an accepted code never marks a different, newer user verified', async () => {
+  const s = gatedServer();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = s.fetch;
+  try {
+    const auth = createSomewhereAuth({ baseUrl: ORIGIN, mode: 'cookie' });
+    assert.equal((await auth.getUser()).id, 'ua');
+    s.hold('login');
+    s.hold('verify');
+    const signingIn = auth.signIn({ email: 'b@x.test', password: 'pw' }); // B's sign-in starts
+    const verifying = auth.verifyEmail({ code: '123456' }); // then A's code is submitted
+    await new Promise((r) => setTimeout(r, 10));
+    s.release('login');
+    await signingIn; // B lands first
+    s.release('verify');
+    await verifying;
+    assert.equal(auth.getState().user.id, 'ub');
+    assert.notEqual(auth.getState().user.email_verified, true, "A's code did not verify B");
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('a /me that started before the code was accepted does not undo it', async () => {
+  const s = gatedServer();
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = s.fetch;
+  try {
+    const auth = createSomewhereAuth({ baseUrl: ORIGIN, mode: 'cookie' });
+    assert.equal((await auth.getUser()).email_verified, false);
+    s.hold('me');
+    const checking = auth.getUser(); // reads A before the code is accepted
+    await new Promise((r) => setTimeout(r, 10));
+    await auth.verifyEmail({ code: '123456' });
+    assert.equal(auth.getState().user.email_verified, true);
+    s.release('me');
+    await checking;
+    assert.equal(auth.getState().user.email_verified, true, 'the earlier /me answer did not put it back to false');
   } finally {
     globalThis.fetch = originalFetch;
   }
