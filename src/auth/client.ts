@@ -393,6 +393,8 @@ export function createAuthClient(options: SomewhereAuthOptions = {}) {
   let owedSignOut: { session: Session | null; error: AuthError } | null = error ? { session: null, error } : null;
   // signOut() calls whose /logout has not settled yet (AuthState.signingOut).
   let signOutsInFlight = 0;
+  // Accepted email verifications so far: a /me answer that started before one does not undo it.
+  let verifications = 0;
   // At most one /me per generation; concurrent getUser() calls share it.
   let check: { generation: number; promise: Promise<User | null> } | null = null;
   const listeners = new Set<(s: AuthState) => void>();
@@ -929,6 +931,7 @@ export function createAuthClient(options: SomewhereAuthOptions = {}) {
   async function checkNow(started: number, signal?: AbortSignal, completingSignIn = false): Promise<User | null> {
     const stale = () => started !== generation || signal?.aborted === true || (!completingSignIn && !!readSignOutIntent());
     if (stale()) return user;
+    const verificationsBefore = verifications;
     const cookie = !session && preferCookie;
     if (!cookie && !session) {
       if (!stale()) settle('signed-out', null);
@@ -1008,11 +1011,13 @@ export function createAuthClient(options: SomewhereAuthOptions = {}) {
     }
     const body: unknown = await res.json().catch(() => undefined);
     if (stale()) return user;
-    const u = readUser(body);
+    let u = readUser(body);
     if (u === undefined) {
       indeterminate(res.status);
       return user;
     }
+    // The answer was read before a code this user had accepted since: it is still verified.
+    if (u && verifications !== verificationsBefore && u.id === user?.id && user.email_verified === true) u = { ...u, email_verified: true };
     if (completingSignIn && !u) throw new AuthError('Auth response did not include a valid user.', 502, 'INVALID_AUTH_RESPONSE');
     // Only an explicit successful sign-in can replace durable logout intent.
     owedSignOut = null;
@@ -1081,6 +1086,7 @@ export function createAuthClient(options: SomewhereAuthOptions = {}) {
     },
     verifyEmail: async (i) => {
       const started = generation;
+      const forId = user?.id;
       const res = await authFetch(url('/verify-email'), {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code: i.code }),
       });
@@ -1088,10 +1094,11 @@ export function createAuthClient(options: SomewhereAuthOptions = {}) {
         const b = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
         throw new AuthError(b.message || b.error || `Could not verify the code (${res.status})`, res.status);
       }
-      // The code verified this session's account: the held user says so at once, not at the next /me read.
-      if (started === generation && user && user.email_verified !== true) {
-        writeUser({ ...user, email_verified: true });
-        emit();
+      // The code verified the account it was sent for: when that is still the held user, it says so at once, not
+      // at the next /me read. A sign-in that landed meanwhile holds someone else, who is left as they are.
+      if (started === generation && user && user.id === forId) {
+        verifications++;
+        if (user.email_verified !== true) { writeUser({ ...user, email_verified: true }); emit(); }
       }
     },
     googleSignInUrl: async (i) => {
